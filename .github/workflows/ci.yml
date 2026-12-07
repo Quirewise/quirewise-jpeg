@@ -32,7 +32,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=${ matrix.cc }
+            -DCMAKE_C_COMPILER=${{ matrix.cc }}
 
       - name: Build
         run: cmake --build build
