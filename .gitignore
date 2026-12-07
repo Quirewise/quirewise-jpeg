@@ -1,0 +1,13 @@
+/build/
+/.tmp/
+CMakeFiles/
+CMakeCache.txt
+CMakeUserPresets.json
+*.o
+*.obj
+*.a
+*.lib
+*.exe
+*.dll
+__pycache__/
+.bench/*.pdb
