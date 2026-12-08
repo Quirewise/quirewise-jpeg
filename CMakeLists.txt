@@ -37,6 +37,10 @@ set_target_properties(quirewise_jpeg PROPERTIES
     C_STANDARD 11
     C_STANDARD_REQUIRED ON)
 target_link_libraries(quirewise_jpeg PUBLIC Quirewise::Types)
+if(UNIX)
+    # baseline encoder uses libm for the DCT constants
+    target_link_libraries(quirewise_jpeg PUBLIC m)
+endif()
 target_compile_features(quirewise_jpeg PUBLIC c_std_11)
 target_include_directories(quirewise_jpeg
     PUBLIC
