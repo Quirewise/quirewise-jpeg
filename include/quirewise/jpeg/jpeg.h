@@ -26,7 +26,7 @@ extern "C" {
 #endif
 
 /* Bumped only for ABI-incompatible changes to the declarations below. */
-#define QUIREWISE_JPEG_ABI_VERSION 1u
+#define QUIREWISE_JPEG_ABI_VERSION 2u
 
 /* ABI version of the linked library. */
 uint32_t qwjpeg_abi_version(void);
@@ -43,7 +43,18 @@ uint32_t qwjpeg_abi_version(void);
 QwStatus qwjpeg_decode_rgb8(const uint8_t *data, size_t size, uint8_t **out_pixels,
                        uint32_t *out_width, uint32_t *out_height);
 
-/* Releases a buffer returned by qwjpeg_decode_rgb8. NULL is accepted. */
+/*
+ * Encodes tightly packed 8-bit samples (channels 1 or 3, row-major, no
+ * padding) as a baseline JFIF JPEG at quality 85. On success *out_pixels is a
+ * malloc-owned buffer released with qwjpeg_free() and *out_size receives its
+ * byte length. Returns QwStatus.
+ */
+QwStatus qwjpeg_encode_rgb8(const uint8_t *pixels, uint32_t width,
+                            uint32_t height, uint32_t channels,
+                            uint8_t **out_data, size_t *out_size);
+
+/* Releases a buffer returned by qwjpeg_decode_rgb8 or qwjpeg_encode_rgb8.
+ * NULL is accepted. */
 void qwjpeg_free(void *pixels);
 
 #ifdef __cplusplus

@@ -26,7 +26,9 @@ if(NOT TARGET Quirewise::Types)
     endif()
 endif()
 
-add_library(quirewise_jpeg ${QW_LIBRARY_TYPE} src/jpeg_decode.c)
+add_library(quirewise_jpeg ${QW_LIBRARY_TYPE}
+    src/jpeg_decode.c
+    src/jpeg_encode.c)
 add_library(Quirewise::Jpeg ALIAS quirewise_jpeg)
 set_target_properties(quirewise_jpeg PROPERTIES
     EXPORT_NAME Jpeg
@@ -95,6 +97,7 @@ if(BUILD_TESTING)
     endfunction()
 
     qw_jpeg_test(quirewise_jpeg_test tests/jpeg_test.c)
+    qw_jpeg_test(quirewise_jpeg_encode_test tests/jpeg_encode_test.c)
     qw_jpeg_test(quirewise_jpeg_fuzz_smoke tests/jpeg_fuzz_smoke.c)
 
     if(TARGET jpegdecode)
