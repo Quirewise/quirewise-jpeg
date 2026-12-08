@@ -110,7 +110,7 @@ jobs:
           python-version: "3.11"
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQUIREWISE_TYPES_SOURCE_DIR="$PWD/workspace/quirewise-types"
 
       - name: Build
         run: cmake --build build --config Release
