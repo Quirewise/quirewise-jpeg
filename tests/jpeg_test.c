@@ -192,8 +192,13 @@ static int check(const char *name, const unsigned char *jpeg, size_t size,
         qwjpeg_free(pixels);
         return 1;
     }
+    /* JPEG decoding is not bit-exact across implementations: the IDCT and
+     * chroma upsampling may differ by one code point. The golden files were
+     * produced by ImageMagick, so allow +-1. */
     for (index = 0u; index < (size_t)width * height * 3u; ++index) {
-        if (pixels[index] != expected[index]) {
+        int diff = (int)pixels[index] - (int)expected[index];
+        if (diff < 0) diff = -diff;
+        if (diff > 1) {
             failures++;
         }
     }

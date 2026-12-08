@@ -27,7 +27,9 @@ if(NOT TARGET Quirewise::Types)
 endif()
 
 add_library(quirewise_jpeg ${QW_LIBRARY_TYPE}
-    src/jpeg_decode.c
+    src/jpeg_decode_image.c
+    src/jpeg_decode_rgb8.c
+    src/jpeg_parse.c
     src/jpeg_encode.c)
 add_library(Quirewise::Jpeg ALIAS quirewise_jpeg)
 set_target_properties(quirewise_jpeg PROPERTIES

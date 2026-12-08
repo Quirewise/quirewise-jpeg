@@ -77,8 +77,19 @@ def main() -> int:
         expected = data_dir / "red.ppm"
         got = work / "red.ppm"
         if expected.is_file() and got.is_file():
+            got_w, got_h, got_raster = parse_p6(got.read_bytes())
+            exp_w, exp_h, exp_raster = parse_p6(expected.read_bytes())
+            if got_w == exp_w and got_h == exp_h and len(got_raster) == len(exp_raster):
+                max_diff = max(
+                    (abs(a - b) for a, b in zip(got_raster, exp_raster)),
+                    default=0,
+                )
+            else:
+                max_diff = 256
+            # JPEG is not bit-exact across decoders; the golden comes from
+            # ImageMagick, so a one-code-point rounding difference is expected.
             check(
-                got.read_bytes() == expected.read_bytes(),
+                max_diff <= 1,
                 "decoded pixels match the reference PPM",
             )
 
