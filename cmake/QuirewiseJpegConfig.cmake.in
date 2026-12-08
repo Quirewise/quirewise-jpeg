@@ -1,5 +1,8 @@
 @PACKAGE_INIT@
 
+include(CMakeFindDependencyMacro)
+find_dependency(QuirewiseTypes CONFIG)
+
 include("${CMAKE_CURRENT_LIST_DIR}/QuirewiseJpegTargets.cmake")
 
 check_required_components(QuirewiseJpeg)
