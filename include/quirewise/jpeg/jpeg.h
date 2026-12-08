@@ -16,6 +16,8 @@
  * This is a decoder only: there is no JPEG encoder in this package.
  */
 
+#include "quirewise/types/status.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -38,7 +40,7 @@ uint32_t qwjpeg_abi_version(void);
  * dimension pointer may be NULL). Returns 1 on success and 0 on unsupported or
  * malformed input; on failure no buffer is returned.
  */
-int qwjpeg_decode_rgb8(const uint8_t *data, size_t size, uint8_t **out_pixels,
+QwStatus qwjpeg_decode_rgb8(const uint8_t *data, size_t size, uint8_t **out_pixels,
                        uint32_t *out_width, uint32_t *out_height);
 
 /* Releases a buffer returned by qwjpeg_decode_rgb8. NULL is accepted. */

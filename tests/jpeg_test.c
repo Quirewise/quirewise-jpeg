@@ -181,8 +181,8 @@ static int check(const char *name, const unsigned char *jpeg, size_t size,
     uint32_t decoded_height = 0;
     size_t index;
     int failures = 0;
-    if (!qwjpeg_decode_rgb8(jpeg, size, &pixels, &decoded_width,
-                                 &decoded_height)) {
+    if (qwjpeg_decode_rgb8(jpeg, size, &pixels, &decoded_width,
+                                 &decoded_height) != QW_STATUS_OK) {
         fprintf(stderr, "%s: decode failed\n", name);
         return 1;
     }

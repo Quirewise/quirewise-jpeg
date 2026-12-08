@@ -75,7 +75,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "jpegdecode: cannot read %s\n", argv[1]);
         return JPEG_EXIT_IO;
     }
-    if (!qwjpeg_decode_rgb8(data, size, &pixels, &width, &height)) {
+    if (qwjpeg_decode_rgb8(data, size, &pixels, &width, &height) != QW_STATUS_OK) {
         fprintf(stderr, "jpegdecode: cannot decode %s\n", argv[1]);
         free(data);
         return JPEG_EXIT_FORMAT;

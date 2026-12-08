@@ -62,7 +62,7 @@ static void decode_once(const unsigned char *data, size_t size) {
     uint8_t *pixels = NULL;
     uint32_t width = 0;
     uint32_t height = 0;
-    if (qwjpeg_decode_rgb8(data, size, &pixels, &width, &height)) {
+    if (qwjpeg_decode_rgb8(data, size, &pixels, &width, &height) == QW_STATUS_OK) {
         CHECK(pixels != NULL, "successful decode returns a buffer");
         CHECK(width > 0u && height > 0u, "successful decode has dimensions");
     } else {

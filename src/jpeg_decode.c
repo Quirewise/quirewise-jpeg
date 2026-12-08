@@ -288,7 +288,7 @@ uint32_t qwjpeg_abi_version(void) {
     return QUIREWISE_JPEG_ABI_VERSION;
 }
 
-int qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
+QwStatus qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
                             uint8_t **out_pixels, uint32_t *out_width,
                             uint32_t *out_height)
 {
@@ -299,10 +299,10 @@ int qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
     int i;
     if (data == NULL || size < 4u || out_pixels == NULL ||
         out_width == NULL || out_height == NULL) {
-        return 0;
+        return QW_STATUS_ERR_FORMAT;
     }
     if (data[0] != 0xffu || data[1] != 0xd8u) {
-        return 0;
+        return QW_STATUS_ERR_FORMAT;
     }
     memset(&s, 0, sizeof(s));
     s.data = data;
@@ -334,7 +334,7 @@ int qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
                 int selectors = data[segment + 2u + (size_t)i * 2u];
                 int c;
                 if ((selectors >> 4) > 3 || (selectors & 15) > 3) {
-                    return 0;
+                    return QW_STATUS_ERR_FORMAT;
                 }
                 for (c = 0; c < s.component_count; ++c) {
                     if (s.components[c].id == cid) {
@@ -389,10 +389,10 @@ int qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
             if (precision != 8 || s.component_count < 1 ||
                 s.component_count > JPEG_MAX_COMPONENTS || s.width <= 0 ||
                 s.height <= 0) {
-                return 0;
+                return QW_STATUS_ERR_FORMAT;
             }
             if (end - segment < 6u + (size_t)s.component_count * 3u) {
-                return 0;
+                return QW_STATUS_ERR_FORMAT;
             }
             for (i = 0; i < s.component_count; ++i) {
                 const uint8_t *entry = data + segment + 6u +
@@ -404,7 +404,7 @@ int qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
                 if (s.components[i].h < 1 || s.components[i].v < 1 ||
                     s.components[i].h > 4 || s.components[i].v > 4 ||
                     s.components[i].tq > 3) {
-                    return 0;
+                    return QW_STATUS_ERR_FORMAT;
                 }
             }
             saw_frame = 1;
@@ -452,7 +452,7 @@ int qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
         s.position = end;
     }
     if (!saw_frame || !saw_scan) {
-        return 0;
+        return QW_STATUS_ERR_FORMAT;
     }
     s.max_h = 1;
     s.max_v = 1;
@@ -464,7 +464,7 @@ int qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
     s.mcus_y = (s.height + 8 * s.max_v - 1) / (8 * s.max_v);
     if (s.mcus_x <= 0 || s.mcus_y <= 0 ||
         (uint64_t)s.mcus_x * s.mcus_y > JPEG_MAX_MCUS) {
-        return 0;
+        return QW_STATUS_ERR_FORMAT;
     }
     for (i = 0; i < s.component_count; ++i) {
         JpegComponent *c = &s.components[i];
@@ -475,7 +475,7 @@ int qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
         if (c->plane == NULL) {
             int j;
             for (j = 0; j < i; ++j) free(s.components[j].plane);
-            return 0;
+            return QW_STATUS_ERR_FORMAT;
         }
     }
     {
@@ -634,7 +634,7 @@ int qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
     *out_pixels = pixels;
     *out_width = (uint32_t)s.width;
     *out_height = (uint32_t)s.height;
-    return 1;
+    return QW_STATUS_OK;
 
 decode_failed:
     for (i = 0; i < s.component_count; ++i) {
@@ -645,5 +645,5 @@ decode_failed:
         jpeg_free_huffman(&s.ac[i]);
     }
     free(pixels);
-    return 0;
+    return QW_STATUS_ERR_FORMAT;
 }
