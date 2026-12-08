@@ -19,6 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fetch quirewise-types
+        run: git clone --depth 1 https://github.com/Quirewise/quirewise-types.git workspace/quirewise-types
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -32,6 +35,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DQUIREWISE_TYPES_SOURCE_DIR="$PWD/workspace/quirewise-types" \
             -DCMAKE_C_COMPILER=${{ matrix.cc }}
 
       - name: Build
@@ -42,6 +46,9 @@ jobs:
 
       - name: Install and consume
         run: |
+          cmake -S workspace/quirewise-types -B types-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build types-build
+          cmake --install types-build --prefix "$PWD/install"
           cmake --install build --prefix "$PWD/install"
           mkdir -p consumer && cd consumer
           cat > CMakeLists.txt <<'EOF'
@@ -70,6 +77,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fetch quirewise-types
+        run: git clone --depth 1 https://github.com/Quirewise/quirewise-types.git workspace/quirewise-types
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -91,6 +101,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+
+      - name: Fetch quirewise-types
+        run: git clone --depth 1 https://github.com/Quirewise/quirewise-types.git workspace/quirewise-types
 
       - uses: actions/setup-python@v5
         with:
