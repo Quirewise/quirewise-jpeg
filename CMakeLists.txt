@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 project(QuirewiseJpeg VERSION 0.9.0 LANGUAGES C)
 
 # Quirewise JPEG: a standalone baseline JPEG decoder with no dependencies.
-# Extracted from quirewise-base so the format can evolve, be tested and be
+# Standalone format package so the format can evolve, be tested and be
 # shipped on its own.
 
 include(GNUInstallDirs)
