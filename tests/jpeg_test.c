@@ -210,9 +210,38 @@ static int check(const char *name, const unsigned char *jpeg, size_t size,
     return 0;
 }
 
+/* Two grayscale blocks. An EOB run spans both, but each still has
+ * a correction bit for its first AC coefficient (2 -> 3, quantizer 32). */
+static int check_refinement(void)
+{
+    static const unsigned char jpeg[] = {
+    255, 216, 255, 219, 0, 67, 0, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+    32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+    32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+    32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+    32, 32, 32, 32, 32, 32, 32, 255, 194, 0, 11, 8, 0, 8, 0, 16,
+    1, 1, 17, 0, 255, 196, 0, 38, 0, 1, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 1, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 255, 218, 0, 8,
+    1, 1, 0, 0, 0, 0, 63, 255, 218, 0, 8, 1, 1, 0, 1, 1,
+    1, 95, 255, 196, 0, 20, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 16, 255, 218, 0, 8, 1, 1, 0, 1,
+    1, 16, 63, 255, 217,
+    };
+    unsigned char *rgb = NULL;
+    uint32_t w, h;
+    int failed;
+    if (qwjpeg_decode_rgb8(jpeg, sizeof(jpeg), &rgb, &w, &h) != QW_STATUS_OK)
+        return 1;
+    failed = w != 16 || h != 8 || rgb[0] < 144 || rgb[24] < 144;
+    qwjpeg_free(rgb);
+    return failed;
+}
+
 int main(void)
 {
     int rc = 0;
+    rc |= check_refinement();
     rc |= check("red8", red_jpeg, sizeof(red_jpeg), red_rgb, 8u, 8u);
     rc |= check("gray8", gray_jpeg, sizeof(gray_jpeg), gray_rgb, 8u, 8u);
     rc |= check("s411", s411_jpeg, sizeof(s411_jpeg), s411_rgb, 16u, 12u);

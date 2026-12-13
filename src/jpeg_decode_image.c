@@ -492,12 +492,8 @@ static int jpeg_decode_block_progressive_ac_refine(QwJpegDecoder *d,
     int k = ss;
     int p1 = 1 << al;
     int m1 = -(1 << al);
-    if (d->eobrun > 0) {
-        --d->eobrun;
-        return 0;
-    }
     if (k == 0) k = 1;
-    while (k <= se) {
+    while (k <= se && d->eobrun == 0) {
         int rs = jpeg_huff_decode(d, &d->ac[comp->ta]);
         int r = rs >> 4;
         int s = rs & 15;
@@ -508,7 +504,6 @@ static int jpeg_decode_block_progressive_ac_refine(QwJpegDecoder *d,
         } else if (r != 15) {
             d->eobrun = 1 << r;
             if (r) d->eobrun += jpeg_get_bits(d, r);
-            --d->eobrun;
             break;
         }
         while (k <= se) {
@@ -529,6 +524,16 @@ static int jpeg_decode_block_progressive_ac_refine(QwJpegDecoder *d,
             block[jpeg_zigzag[k]] = (int16_t)newval;
         }
         ++k;
+    }
+    /* EOB runs suppress new coefficients, but every existing nonzero
+     * coefficient still consumes its refinement bit, including this block. */
+    if (d->eobrun > 0) {
+        for (; k <= se; ++k) {
+            int16_t *coef = &block[jpeg_zigzag[k]];
+            if (*coef != 0 && jpeg_get_bit(d) && (*coef & p1) == 0)
+                *coef = (int16_t)(*coef + (*coef > 0 ? p1 : m1));
+        }
+        --d->eobrun;
     }
     return 0;
 }
