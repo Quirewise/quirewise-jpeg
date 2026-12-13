@@ -231,23 +231,35 @@ static void jpeg_huffman_build(QwJpegHuffman *h, const uint8_t *counts,
 static void jpeg_idct_block(const int16_t *coeff, const uint16_t *qt,
                             uint8_t *out, int stride)
 {
-    double block[64];
     double tmp[64];
     int u;
     int v;
     int x;
     int y;
+    int rows = 8;
+    static const int16_t zeros[8] = {0};
 
-    for (v = 0; v < 8; ++v) {
-        for (u = 0; u < 8; ++u)
-            block[v * 8 + u] = (double)coeff[v * 8 + u] * (double)qt[v * 8 + u];
+    /* Scanned pages often have little high-frequency energy. Skip trailing
+     * zero rows without changing the order of the remaining products. */
+    while (rows > 1 && memcmp(coeff + (rows - 1) * 8, zeros, sizeof(zeros)) == 0)
+        --rows;
+    if (rows == 1 && memcmp(coeff + 1, zeros, 7 * sizeof(*coeff)) == 0) {
+        double dc = (double)coeff[0] * qt[0] * jpeg_idct_basis[0][0] * 0.5;
+        int value = (int)(dc * jpeg_idct_basis[0][0] * 0.5 + 128.5);
+        if (value < 0) value = 0;
+        if (value > 255) value = 255;
+        for (y = 0; y < 8; ++y) memset(out + y * stride, value, 8);
+        return;
     }
     /* Horizontal pass. */
-    for (v = 0; v < 8; ++v) {
+    for (v = 0; v < rows; ++v) {
+        double block[8];
+        for (u = 0; u < 8; ++u)
+            block[u] = (double)coeff[v * 8 + u] * qt[v * 8 + u];
         for (x = 0; x < 8; ++x) {
             double sum = 0.0;
             for (u = 0; u < 8; ++u)
-                sum += block[v * 8 + u] * jpeg_idct_basis[x][u];
+                sum += block[u] * jpeg_idct_basis[x][u];
             tmp[v * 8 + x] = sum * 0.5;
         }
     }
@@ -255,7 +267,7 @@ static void jpeg_idct_block(const int16_t *coeff, const uint16_t *qt,
     for (y = 0; y < 8; ++y) {
         for (x = 0; x < 8; ++x) {
             double sum = 0.0;
-            for (v = 0; v < 8; ++v)
+            for (v = 0; v < rows; ++v)
                 sum += tmp[v * 8 + x] * jpeg_idct_basis[y][v];
             {
                 int value = (int)(sum * 0.5 + 128.5);
@@ -862,6 +874,9 @@ static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
                                     comp->plane_w);
                 }
             }
+            /* Conversion only reads planes. Release coefficients before RGB allocation. */
+            free(comp->coeff);
+            comp->coeff = NULL;
         }
     }
 
