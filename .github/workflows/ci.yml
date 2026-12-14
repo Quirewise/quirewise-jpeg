@@ -42,7 +42,7 @@ jobs:
         run: cmake --build build
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --no-tests=error --test-dir build --output-on-failure
 
       - name: Install and consume
         run: |
@@ -94,7 +94,7 @@ jobs:
         run: cmake --build build
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --no-tests=error --test-dir build --output-on-failure
 
   windows:
     runs-on: windows-latest
@@ -116,4 +116,4 @@ jobs:
         run: cmake --build build --config Release
 
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: ctest --no-tests=error --test-dir build -C Release --output-on-failure

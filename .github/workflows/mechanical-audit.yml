@@ -1,0 +1,11 @@
+name: Mechanical audit
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    uses: Quirewise/quirewise-audit/.github/workflows/audit.yml@ab7a2d5302bb81a2c9b18d76423615b4b7873e4d
