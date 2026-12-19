@@ -1,11 +1,13 @@
-/* Convenience wrapper: decode to tightly packed RGB24, expanding grayscale. */
+/* Convenience wrappers: decode to tightly packed RGB24, expanding grayscale. */
 #include "quirewise/jpeg/jpeg.h"
 
 #include <stdlib.h>
 
-QwStatus qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
-                            uint8_t **out_pixels, uint32_t *out_width,
-                            uint32_t *out_height)
+static QwStatus jpeg_decode_rgb8_impl(const uint8_t *data, size_t size,
+                                      uint32_t denominator,
+                                      uint8_t **out_pixels,
+                                      uint32_t *out_width,
+                                      uint32_t *out_height)
 {
     QwJpegImage image;
     uint8_t *rgb;
@@ -17,7 +19,14 @@ QwStatus qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
         return QW_STATUS_ERR_INVALID_ARGUMENT;
     }
     *out_pixels = NULL;
-    status = qwjpeg_decode_image(data, size, &image);
+    if (denominator != 1u && denominator != 2u && denominator != 4u &&
+        denominator != 8u) {
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
+    }
+    if (denominator == 1u)
+        status = qwjpeg_decode_image(data, size, &image);
+    else
+        status = qwjpeg_decode_image_scaled(data, size, denominator, &image);
     if (status != QW_STATUS_OK) {
         return status;
     }
@@ -41,6 +50,22 @@ QwStatus qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
     qwjpeg_image_free(&image);
     *out_pixels = rgb;
     return QW_STATUS_OK;
+}
+
+QwStatus qwjpeg_decode_rgb8(const uint8_t *data, size_t size,
+                            uint8_t **out_pixels, uint32_t *out_width,
+                            uint32_t *out_height)
+{
+    return jpeg_decode_rgb8_impl(data, size, 1u, out_pixels, out_width,
+                                 out_height);
+}
+
+QwStatus qwjpeg_decode_rgb8_scaled(const uint8_t *data, size_t size,
+                                   uint32_t denominator, uint8_t **out_pixels,
+                                   uint32_t *out_width, uint32_t *out_height)
+{
+    return jpeg_decode_rgb8_impl(data, size, denominator, out_pixels, out_width,
+                                 out_height);
 }
 
 uint32_t qwjpeg_abi_version(void)

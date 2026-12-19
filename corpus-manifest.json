@@ -1,0 +1,48 @@
+{
+ "schema_version": "1.0",
+ "description": "Quirewise corpus owned by quirewise-jpeg.",
+ "entries": [
+  {
+   "id": "image-jpg-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "18b966065e84832caa0b3e9bcabc372352857aec5297e03fe0ea87795659c9fc",
+   "size": 679,
+   "format": "jpg",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "v0.4 image provider: 4x3 RGB JPEG",
+   "path": "tests/data/ci/image/test4x3.jpg",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "jpg",
+     "png",
+     "docx"
+    ]
+   }
+  },
+  {
+   "id": "jpeg-411-01",
+   "url": "",
+   "license": "CC0-1.0",
+   "sha256": "ade84901a3da2930b2aa4b7bbe3ac67faf636a603375850aeb6653a56ffc982b",
+   "size": 329,
+   "format": "jpg",
+   "category": "ci",
+   "pii": false,
+   "redistribution": "redistributable",
+   "acquired_from": "synthetic",
+   "notes": "image provider: 16x12 JPEG with 4:1:1 chroma sampling",
+   "path": "tests/data/ci/image/jpeg_411_16x12.jpg",
+   "expect": {
+    "read_ok": true,
+    "convert_targets": [
+     "png"
+    ]
+   }
+  }
+ ]
+}

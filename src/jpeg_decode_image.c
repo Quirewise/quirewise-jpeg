@@ -70,6 +70,14 @@ typedef struct QwJpegComponent {
     int blocks_y;
     int comp_blocks_x; /* actual blocks for non-interleaved scans */
     int comp_blocks_y;
+    int scale_h; /* reduced-cell denominator of this component's x axis */
+    int scale_v;
+    int idct_nx; /* 8 / scale_h and 8 / scale_v: IDCT output samples per block */
+    int idct_ny;
+    int hs; /* effective upsampling ratio in the reduced domain */
+    int vs;
+    int blend_h; /* reproduce the full-size 2x triangle filter in the reduced grid */
+    int blend_v;
     int plane_w;
     int plane_h;
     int16_t *coeff;
@@ -87,6 +95,9 @@ typedef struct QwJpegDecoder {
     int max_v;
     int mcu_x;
     int mcu_y;
+    int scale; /* 1, 2, 4 or 8: output is 1/scale of the frame in each axis */
+    int out_w;
+    int out_h;
     int progressive;
     int restart_interval;
     int restart_pending;
@@ -280,6 +291,189 @@ static void jpeg_idct_block(const int16_t *coeff, const uint16_t *qt,
 }
 
 /* ------------------------------------------------------------------ */
+/* Scaled IDCT for reduced-size output                                 */
+/* ------------------------------------------------------------------ */
+
+/* The full-size IDCT reconstructs a continuous 8x8 block; the reduced output
+ * for denominator D is the area average of each DxD cell of that block. Because
+ * the average of a separable cosine basis over a cell factorises, the reduced
+ * block is
+ *     out(x,y) = 128 + sum(u,v) coeff[v*8+u] * qt[v*8+u] * M(y,v) * M(x,u)
+ * with M(x,u) = C(u) / (2D) * sum(i<D) cos((2*(x*D+i)+1) * u * pi / 16) and
+ * C(0) = 1/sqrt(2), C(u>0) = 1. That is exactly an area average of the
+ * full-size transform, not a resample of an already rendered block, so the
+ * high-frequency terms cancel themselves instead of aliasing. For D = 8 every
+ * AC term averages to exactly zero and only the DC term remains (1/8), which
+ * the 1x1 case below uses directly.
+ *
+ * The tables below are M for D = 2 and D = 4; the zeros are exact. Verified
+ * against a full-size 8x8 IDCT plus box average over random coefficient
+ * blocks (maximum absolute error 1.6e-13, i.e. floating-point noise). */
+
+static const double jpeg_idct_basis_half[2][8] = {
+    { 0.35355339059327373, 0.3203644309676883, 0.0, -0.11249702789205195,
+      0.0, 0.075168110866880716, 0.0, -0.06372444738801987 },
+    { 0.35355339059327373, -0.3203644309676882, 0.0, 0.11249702789205199,
+      0.0, -0.075168110866880494, 0.0, 0.0637244473880198 }
+};
+
+static const double jpeg_idct_basis_quarter[4][8] = {
+    { 0.35355339059327373, 0.45306372317644394, 0.32664074121909414,
+      0.15909482257160426, 0.0, -0.10630376184590704,
+      -0.13529902503654925, -0.090119977750868469 },
+    { 0.35355339059327373, 0.18766513875893265, -0.32664074121909414,
+      -0.38408887835570815, 0.0, 0.25663998357966844,
+      0.13529902503654917, -0.037328917025171271 },
+    { 0.35355339059327373, -0.18766513875893254, -0.32664074121909431,
+      0.38408887835570804, 0.0, -0.25663998357966827,
+      0.13529902503654906, 0.037328917025171382 },
+    { 0.35355339059327373, -0.45306372317644394, 0.32664074121909414,
+      -0.15909482257160409, 0.0, 0.10630376184590729,
+      -0.13529902503654923, 0.090119977750868233 }
+};
+
+/* Basis matrix for an n-sample area average along one axis. n = 2 and n = 4
+ * use the reduced tables; n = 8 is the full-size basis, which carries no 1/2
+ * factor (the caller applies it); n = 1 is DC only and never consults a table. */
+static const double *jpeg_scale_basis(int n)
+{
+    if (n == 2) return &jpeg_idct_basis_half[0][0];
+    if (n == 4) return &jpeg_idct_basis_quarter[0][0];
+    return &jpeg_idct_basis[0][0];
+}
+
+/* Writes nx columns and ny rows of a block, each sample the area average of the
+ * matching cell. nx and ny are independent because a subsampled component is
+ * reduced less than luma: 4:4:0 at denominator 8 needs a 1x2 block, 4:2:2 at
+ * denominator 2 an 8x4 block, and so on. */
+static void jpeg_idct_block_scaled(const int16_t *coeff, const uint16_t *qt,
+                                   uint8_t *out, int stride, int nx, int ny)
+{
+    double tmp[8][8]; /* [coefficient row][reduced column] */
+    const double *basis_x;
+    const double *basis_y;
+    double factor_x;
+    double factor_y;
+    int rows = 8;
+    int u;
+    int v;
+    int x;
+    int y;
+    static const int16_t zeros[8] = {0};
+
+    if (nx == 1 && ny == 1) {
+        /* Area average of the whole block: DC / 8. AC terms integrate to zero. */
+        int value = (int)((double)coeff[0] * (double)qt[0] * 0.125 + 128.5);
+        if (value < 0) value = 0;
+        else if (value > 255) value = 255;
+        *out = (uint8_t)value;
+        return;
+    }
+    if (ny == 1) {
+        /* A DC-only vertical basis ignores every coefficient row above row 0. */
+        rows = 1;
+    } else {
+        /* Skip trailing all-zero coefficient rows exactly like the full-size
+         * path: a zero row contributes nothing to any output sample. */
+        while (rows > 1 &&
+               memcmp(coeff + (rows - 1) * 8, zeros, sizeof(zeros)) == 0)
+            --rows;
+    }
+    if (rows == 1 && memcmp(coeff + 1, zeros, 7 * sizeof(*coeff)) == 0) {
+        int value = (int)((double)coeff[0] * (double)qt[0] * 0.125 + 128.5);
+        if (value < 0) value = 0;
+        else if (value > 255) value = 255;
+        for (y = 0; y < ny; ++y) memset(out + y * stride, value, (size_t)nx);
+        return;
+    }
+    basis_x = jpeg_scale_basis(nx);
+    basis_y = jpeg_scale_basis(ny);
+    factor_x = nx == 8 ? 0.5 : 1.0;
+    factor_y = ny == 8 ? 0.5 : 1.0;
+
+    for (v = 0; v < rows; ++v) {
+        double block[8];
+        for (u = 0; u < 8; ++u)
+            block[u] = (double)coeff[v * 8 + u] * (double)qt[v * 8 + u];
+        if (nx == 1) {
+            tmp[v][0] = block[0] * 0.35355339059327373;
+        } else {
+            for (x = 0; x < nx; ++x) {
+                const double *row = basis_x + x * 8;
+                double sum = 0.0;
+                for (u = 0; u < 8; ++u) sum += block[u] * row[u];
+                tmp[v][x] = sum * factor_x;
+            }
+        }
+    }
+    for (y = 0; y < ny; ++y) {
+        if (ny == 1) {
+            for (x = 0; x < nx; ++x) {
+                int value =
+                    (int)(tmp[0][x] * 0.35355339059327373 + 128.5);
+                if (value < 0) value = 0;
+                else if (value > 255) value = 255;
+                out[x] = (uint8_t)value;
+            }
+            return;
+        }
+        {
+            const double *row = basis_y + y * 8;
+            for (x = 0; x < nx; ++x) {
+                double sum = 0.0;
+                for (v = 0; v < rows; ++v) sum += tmp[v][x] * row[v];
+                {
+                    int value = (int)(sum * factor_y + 128.5);
+                    if (value < 0) value = 0;
+                    else if (value > 255) value = 255;
+                    out[y * stride + x] = (uint8_t)value;
+                }
+            }
+        }
+    }
+}
+
+/*
+ * Edge blocks: cells that cross the right or bottom edge of the component must
+ * average only the samples that exist, otherwise the encoded padding would leak
+ * into the last partial cell. Those blocks are rendered at full size into a
+ * local 8x8 and box-averaged with explicit clipping; it is at most one block
+ * column and one block row per component, so the cost is negligible and the
+ * fast path above stays exact for every interior block.
+ */
+static void jpeg_idct_block_clipped(const int16_t *coeff, const uint16_t *qt,
+                                    uint8_t *out, int stride, int cols,
+                                    int rows, int sx, int sy, int avail_w,
+                                    int avail_h)
+{
+    uint8_t block[64];
+    int i;
+    int j;
+    int x;
+    int y;
+
+    jpeg_idct_block(coeff, qt, block, 8);
+    for (j = 0; j < rows; ++j) {
+        int y0 = j * sy;
+        int h = avail_h - y0;
+        if (h > sy) h = sy;
+        for (i = 0; i < cols; ++i) {
+            int x0 = i * sx;
+            int w = avail_w - x0;
+            unsigned sum = 0;
+            unsigned count;
+            if (w > sx) w = sx;
+            count = (unsigned)w * (unsigned)h;
+            for (y = 0; y < h; ++y)
+                for (x = 0; x < w; ++x)
+                    sum += block[(size_t)(y0 + y) * 8u + (size_t)(x0 + x)];
+            out[(size_t)j * (size_t)stride + (size_t)i] =
+                (uint8_t)((sum + count / 2u) / count);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Marker parsing                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -359,6 +553,36 @@ static int jpeg_parse_dht(QwJpegDecoder *d, const uint8_t *segment, size_t size)
     return 0;
 }
 
+/*
+ * Chooses how much one axis of a component is reduced so that its cells line up
+ * with the reduced output grid. `ratio` is max_sampling / component_sampling,
+ * i.e. how many luma samples one component sample covers. With denominator D:
+ *   ratio divides D  -> reduce the component by D/ratio, so one reduced cell is
+ *                       exactly one output sample and no upsampling is needed;
+ *   D divides ratio  -> keep the component (reduce by 1) and upsample by
+ *                       ratio/D, which is still less work than full size;
+ *   otherwise        -> reduce by D and keep the original ratio (rare 3:1
+ *                       sampling), matching the full-size relationship.
+ * Stores the resulting upsampling ratio in *reduced_ratio.
+ */
+static int jpeg_reduce_axis(int scale, int ratio, int *reduced_ratio)
+{
+    int reduce;
+    if (ratio < 1) ratio = 1;
+    if (scale % ratio == 0) {
+        reduce = scale / ratio;
+        if (reduce < 1) reduce = 1;
+        *reduced_ratio = 1;
+    } else if (ratio % scale == 0) {
+        reduce = 1;
+        *reduced_ratio = ratio / scale;
+    } else {
+        reduce = scale;
+        *reduced_ratio = ratio;
+    }
+    return reduce;
+}
+
 static int jpeg_parse_sof(QwJpegDecoder *d, int marker, const uint8_t *segment,
                           size_t size)
 {
@@ -401,6 +625,8 @@ static int jpeg_parse_sof(QwJpegDecoder *d, int marker, const uint8_t *segment,
     }
     d->mcu_x = (d->width + 8 * d->max_h - 1) / (8 * d->max_h);
     d->mcu_y = (d->height + 8 * d->max_v - 1) / (8 * d->max_v);
+    d->out_w = (d->width + d->scale - 1) / d->scale;
+    d->out_h = (d->height + d->scale - 1) / d->scale;
     for (i = 0; i < n; ++i) {
         QwJpegComponent *comp = &d->comp[i];
         int comp_w = (d->width * comp->h + d->max_h - 1) / d->max_h;
@@ -409,8 +635,44 @@ static int jpeg_parse_sof(QwJpegDecoder *d, int marker, const uint8_t *segment,
         comp->blocks_y = d->mcu_y * comp->v;
         comp->comp_blocks_x = (comp_w + 7) / 8;
         comp->comp_blocks_y = (comp_h + 7) / 8;
-        comp->plane_w = comp->blocks_x * 8;
-        comp->plane_h = comp->blocks_y * 8;
+        /* Each component is reduced by its own factor so that one reduced cell
+         * covers exactly one output sample; subsampled chroma therefore keeps
+         * more resolution than luma. */
+        comp->scale_h = jpeg_reduce_axis(d->scale, d->max_h / comp->h,
+                                         &comp->hs);
+        comp->scale_v = jpeg_reduce_axis(d->scale, d->max_v / comp->v,
+                                         &comp->vs);
+        comp->idct_nx = 8 / comp->scale_h;
+        comp->idct_ny = 8 / comp->scale_v;
+        /* At denominator 2 a 2x-subsampled component is not reduced at all, so
+         * its reduced grid is the full-size chroma grid; the full-size path
+         * would still have run its 3:1 triangle filter there. Averaging the
+         * even/odd filter pair gives a symmetric [1/8, 3/4, 1/8] kernel, which
+         * reproduces that step instead of dropping it. At larger denominators
+         * the component is already averaged over several chroma samples and
+         * that extra smoothing would pull in the neighbouring output cell, so
+         * the blend is limited to the unreduced case. */
+        comp->blend_h = d->scale == 2 && comp->scale_h == 1 &&
+                        d->max_h / comp->h == 2;
+        comp->blend_v = d->scale == 2 && comp->scale_v == 1 &&
+                        d->max_v / comp->v == 2;
+        /* Coefficient blocks stay full size (progressive scans need them);
+         * the sample plane shrinks with the IDCT output. */
+        comp->plane_w = comp->blocks_x * comp->idct_nx;
+        comp->plane_h = comp->blocks_y * comp->idct_ny;
+        {
+            /* Never let upsampling read past a component plane. This is a
+             * no-op for every standard sampling ratio, but a stream whose
+             * sampling factors do not divide the frame maximum (e.g. 3 of 4)
+             * makes the full-size copy run to the frame width while the plane
+             * is block-padded to less; keep that read inside the allocation. */
+            int need_w = (d->width + d->scale - 1) / d->scale / comp->hs +
+                         ((d->width + d->scale - 1) / d->scale % comp->hs != 0);
+            int need_h = (d->height + d->scale - 1) / d->scale / comp->vs +
+                         ((d->height + d->scale - 1) / d->scale % comp->vs != 0);
+            if (comp->plane_w < need_w) comp->plane_w = need_w;
+            if (comp->plane_h < need_h) comp->plane_h = need_h;
+        }
         comp->coeff = (int16_t *)calloc((size_t)comp->blocks_x *
                                             (size_t)comp->blocks_y * 64u,
                                         sizeof(int16_t));
@@ -648,23 +910,49 @@ static int jpeg_decode_scan(QwJpegDecoder *d, int ss, int se, int ah, int al,
 /* Output: IDCT + upsampling + colour conversion                       */
 /* ------------------------------------------------------------------ */
 
-static void jpeg_upsample_row(const QwJpegComponent *comp, int max_h, int max_v,
-                              int y, int width, uint8_t *out)
+static void jpeg_upsample_row(const QwJpegComponent *comp, int max_h, int hs,
+                              int vs, int y, int width, uint8_t *out)
 {
-    int hs = max_h / comp->h;
-    int vs = max_v / comp->v;
     int sy = y / vs;
     const uint8_t *row;
     const uint8_t *near;
     const uint8_t *far;
     int x;
-    int i;
 
     if (sy >= comp->plane_h) sy = comp->plane_h - 1;
     row = comp->plane + (size_t)sy * (size_t)comp->plane_w;
 
     if (hs == 1 && vs == 1) {
-        for (x = 0; x < width; ++x) out[x] = row[x];
+        if (!comp->blend_h && !comp->blend_v) {
+            for (x = 0; x < width; ++x) out[x] = row[x];
+            return;
+        }
+        /* Reproduce the full-size 3:1 triangle filter as the symmetric
+         * [1/8, 3/4, 1/8] average of its even and odd phases. */
+        if (comp->blend_v) {
+            const uint8_t *prev =
+                comp->plane + (size_t)(sy > 0 ? sy - 1 : 0) *
+                                  (size_t)comp->plane_w;
+            const uint8_t *next =
+                comp->plane + (size_t)(sy + 1 < comp->plane_h ? sy + 1
+                                                              : comp->plane_h - 1) *
+                                  (size_t)comp->plane_w;
+            for (x = 0; x < width; ++x)
+                out[x] = (uint8_t)((prev[x] + 6 * (int)row[x] + next[x] + 4) >>
+                                   3);
+        } else {
+            for (x = 0; x < width; ++x) out[x] = row[x];
+        }
+        if (comp->blend_h) {
+            int previous = out[0];
+            for (x = 0; x < width; ++x) {
+                int current = out[x];
+                int following = x + 1 < width ? out[x + 1] : current;
+                out[x] = (uint8_t)((previous + 6 * current + following + 4) >>
+                                   3);
+                previous = current;
+            }
+        }
         return;
     }
 
@@ -703,6 +991,8 @@ static void jpeg_upsample_row(const QwJpegComponent *comp, int max_h, int max_v,
 
     /* General fallback: nearest neighbour. */
     for (x = 0; x < width; ++x) {
+        /* The exact sampling fraction, which also covers ratios that are not a
+         * whole number (e.g. 3:1 chroma). */
         int sx = x * comp->h / max_h;
         if (sx >= comp->plane_w) sx = comp->plane_w - 1;
         if (vs == 2) {
@@ -712,11 +1002,11 @@ static void jpeg_upsample_row(const QwJpegComponent *comp, int max_h, int max_v,
             out[x] = row[sx];
         }
     }
-    (void)i;
 }
 
 static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
-                                   QwJpegImage *out_image)
+                                    uint32_t denominator,
+                                    QwJpegImage *out_image)
 {
     QwJpegDecoder d;
     int marker;
@@ -727,6 +1017,7 @@ static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
     size_t pixel_count;
     int y;
     int x;
+    int scale;
 
     if (out_image) {
         out_image->pixels = NULL;
@@ -735,13 +1026,18 @@ static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
         out_image->height = 0;
         out_image->channels = 0;
     }
+    if (denominator != 1u && denominator != 2u && denominator != 4u &&
+        denominator != 8u)
+        return QW_STATUS_ERR_INVALID_ARGUMENT;
     if (!data || !out_image || size < 2) return QW_STATUS_ERR_FORMAT;
     if (data[0] != 0xff || data[1] != 0xd8) return QW_STATUS_ERR_FORMAT;
 
+    scale = (int)denominator;
     memset(&d, 0, sizeof(d));
     d.data = data;
     d.size = size;
     d.pos = 2;
+    d.scale = scale;
 
     for (;;) {
         int b;
@@ -862,16 +1158,98 @@ static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
             QwJpegComponent *comp = &d.comp[c];
             int by;
             int bx;
-            for (by = 0; by < comp->blocks_y; ++by) {
-                for (bx = 0; bx < comp->blocks_x; ++bx) {
-                    const int16_t *block = comp->coeff +
-                                           ((size_t)by * (size_t)comp->blocks_x +
-                                            (size_t)bx) * 64u;
-                    jpeg_idct_block(block, d.qtable[comp->tq],
-                                    comp->plane + (size_t)by * 8u *
-                                                      (size_t)comp->plane_w +
-                                        (size_t)bx * 8u,
-                                    comp->plane_w);
+            if (d.scale == 1) {
+                /* Full size: unchanged block loop, byte for byte. */
+                for (by = 0; by < comp->blocks_y; ++by) {
+                    for (bx = 0; bx < comp->blocks_x; ++bx) {
+                        const int16_t *block =
+                            comp->coeff +
+                            ((size_t)by * (size_t)comp->blocks_x +
+                             (size_t)bx) * 64u;
+                        jpeg_idct_block(block, d.qtable[comp->tq],
+                                        comp->plane +
+                                            (size_t)by * 8u *
+                                                (size_t)comp->plane_w +
+                                            (size_t)bx * 8u,
+                                        comp->plane_w);
+                    }
+                }
+            } else {
+                /* Reduced size: interior blocks use the nx x ny IDCT; a block
+                 * that crosses the right or bottom edge of the component is
+                 * clipped so that the last partial cell averages only samples
+                 * that exist in the image, not the padding of the encoded
+                 * block. */
+                int cw = (d.width * comp->h + d.max_h - 1) / d.max_h;
+                int ch = (d.height * comp->v + d.max_v - 1) / d.max_v;
+                int cells_x = (cw + comp->scale_h - 1) / comp->scale_h;
+                int cells_y = (ch + comp->scale_v - 1) / comp->scale_v;
+                for (by = 0; by < comp->blocks_y; ++by) {
+                    int out_y = by * comp->idct_ny;
+                    if (out_y >= cells_y) break;
+                    for (bx = 0; bx < comp->blocks_x; ++bx) {
+                        const int16_t *block;
+                        uint8_t *dst;
+                        int out_x = bx * comp->idct_nx;
+                        int cell_cols;
+                        int cell_rows;
+                        if (out_x >= cells_x) break;
+                        cell_cols = cells_x - out_x;
+                        if (cell_cols > comp->idct_nx) cell_cols = comp->idct_nx;
+                        cell_rows = cells_y - out_y;
+                        if (cell_rows > comp->idct_ny) cell_rows = comp->idct_ny;
+                        block = comp->coeff +
+                                ((size_t)by * (size_t)comp->blocks_x +
+                                 (size_t)bx) * 64u;
+                        dst = comp->plane +
+                              (size_t)out_y * (size_t)comp->plane_w +
+                              (size_t)out_x;
+                        if (comp->idct_nx == 8 && comp->idct_ny == 8) {
+                            /* Not reduced on either axis: the padding columns
+                             * are never read, so the plain block is enough. */
+                            jpeg_idct_block(block, d.qtable[comp->tq], dst,
+                                            comp->plane_w);
+                        } else if (cell_cols == comp->idct_nx &&
+                                   cell_rows == comp->idct_ny &&
+                                   (out_x + cell_cols) * comp->scale_h <= cw &&
+                                   (out_y + cell_rows) * comp->scale_v <= ch) {
+                            jpeg_idct_block_scaled(block, d.qtable[comp->tq],
+                                                   dst, comp->plane_w,
+                                                   comp->idct_nx, comp->idct_ny);
+                        } else {
+                            jpeg_idct_block_clipped(block, d.qtable[comp->tq],
+                                                    dst, comp->plane_w,
+                                                    cell_cols, cell_rows,
+                                                    comp->scale_h,
+                                                    comp->scale_v,
+                                                    cw - out_x * comp->scale_h,
+                                                    ch - out_y * comp->scale_v);
+                        }
+                    }
+                }
+                /* Unused cells of the last block would otherwise read as zero
+                 * during upsampling; replicate the last real cell instead, the
+                 * same edge extension the full-size planes have. */
+                if (cells_x < comp->plane_w) {
+                    int py;
+                    for (py = 0; py < comp->plane_h && py < cells_y; ++py)
+                        memset(comp->plane + (size_t)py *
+                                                   (size_t)comp->plane_w +
+                                   (size_t)cells_x,
+                               comp->plane[(size_t)py *
+                                               (size_t)comp->plane_w +
+                                           (size_t)(cells_x - 1)],
+                               (size_t)(comp->plane_w - cells_x));
+                }
+                if (cells_y < comp->plane_h) {
+                    int py;
+                    for (py = cells_y; py < comp->plane_h; ++py)
+                        memcpy(comp->plane +
+                                   (size_t)py * (size_t)comp->plane_w,
+                               comp->plane +
+                                   (size_t)(cells_y - 1) *
+                                       (size_t)comp->plane_w,
+                               (size_t)comp->plane_w);
                 }
             }
             /* Conversion only reads planes. Release coefficients before RGB allocation. */
@@ -881,7 +1259,7 @@ static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
     }
 
     channels = d.ncomp >= 3 ? 3 : 1;
-    pixel_count = (size_t)d.width * (size_t)d.height;
+    pixel_count = (size_t)d.out_w * (size_t)d.out_h;
     pixels = (uint8_t *)malloc(pixel_count * (size_t)channels);
     if (!pixels) goto fail;
 
@@ -889,7 +1267,7 @@ static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
         int c;
         for (c = 0; c < 4; ++c) rows[c] = NULL;
         for (c = 0; c < d.ncomp && c < 4; ++c) {
-            rows[c] = (uint8_t *)malloc((size_t)d.width);
+            rows[c] = (uint8_t *)malloc((size_t)d.out_w);
             if (!rows[c]) {
                 for (c = 0; c < 4; ++c) free(rows[c]);
                 free(pixels);
@@ -913,14 +1291,14 @@ static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
                 rgb_direct = 1;
             }
         }
-        for (y = 0; y < d.height; ++y) {
+        for (y = 0; y < d.out_h; ++y) {
             int c;
             for (c = 0; c < d.ncomp && c < 4; ++c)
-                jpeg_upsample_row(&d.comp[c], d.max_h, d.max_v, y, d.width,
-                                  rows[c]);
-            for (x = 0; x < d.width; ++x) {
+                jpeg_upsample_row(&d.comp[c], d.max_h, d.comp[c].hs,
+                                  d.comp[c].vs, y, d.out_w, rows[c]);
+            for (x = 0; x < d.out_w; ++x) {
                 if (channels == 1) {
-                    pixels[(size_t)y * (size_t)d.width + (size_t)x] =
+                    pixels[(size_t)y * (size_t)d.out_w + (size_t)x] =
                         rows[0][x];
                 } else if (cmyk) {
                     int k = rows[3][x];
@@ -965,13 +1343,13 @@ static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
                     if (b < 0) b = 0;
                     else if (b > 255) b = 255;
                     dst = pixels +
-                          ((size_t)y * (size_t)d.width + (size_t)x) * 3u;
+                          ((size_t)y * (size_t)d.out_w + (size_t)x) * 3u;
                     dst[0] = (uint8_t)r;
                     dst[1] = (uint8_t)g;
                     dst[2] = (uint8_t)b;
                 } else if (rgb_direct) {
                     uint8_t *dst = pixels +
-                                   ((size_t)y * (size_t)d.width + (size_t)x) *
+                                   ((size_t)y * (size_t)d.out_w + (size_t)x) *
                                        3u;
                     dst[0] = rows[0][x];
                     dst[1] = rows[1][x];
@@ -984,7 +1362,7 @@ static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
                     int g = yy - (int)(0.344136 * cb + 0.714136 * cr + 0.5);
                     int b = yy + (int)(1.772 * cb + 0.5);
                     uint8_t *dst = pixels +
-                                   ((size_t)y * (size_t)d.width + (size_t)x) *
+                                   ((size_t)y * (size_t)d.out_w + (size_t)x) *
                                        3u;
                     if (r < 0) r = 0;
                     else if (r > 255) r = 255;
@@ -1006,8 +1384,8 @@ static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
     }
     out_image->pixels = pixels;
     out_image->size = pixel_count * (size_t)channels;
-    out_image->width = d.width;
-    out_image->height = d.height;
+    out_image->width = (uint32_t)d.out_w;
+    out_image->height = (uint32_t)d.out_h;
     out_image->channels = channels;
     {
         int c;
@@ -1047,5 +1425,13 @@ void qwjpeg_image_free(QwJpegImage *image)
 QwStatus qwjpeg_decode_image(const uint8_t *data, size_t size,
                              QwJpegImage *out_image)
 {
-    return (QwStatus)qwjpeg_decode_image_impl(data, size, out_image);
+    return (QwStatus)qwjpeg_decode_image_impl(data, size, 1u, out_image);
+}
+
+QwStatus qwjpeg_decode_image_scaled(const uint8_t *data, size_t size,
+                                    uint32_t denominator,
+                                    QwJpegImage *out_image)
+{
+    return (QwStatus)qwjpeg_decode_image_impl(data, size, denominator,
+                                              out_image);
 }

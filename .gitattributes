@@ -11,3 +11,8 @@ CMakeLists.txt text eol=lf
 *.jpg binary
 *.jpeg binary
 *.ppm -text
+
+# Corpus fixtures are byte-exact (manifest sha256); never normalise EOL.
+corpus-manifest.json text eol=lf
+tests/fixtures/** -text
+tests/data/** -text
