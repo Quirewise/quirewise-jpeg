@@ -188,10 +188,11 @@ static int jpeg_get_bit(QwJpegDecoder *d)
 
 static int jpeg_get_bits(QwJpegDecoder *d, int count)
 {
-    int value = 0;
+    uint32_t value = 0;
     int i;
+    if (count <= 0 || count > 16) return 0;
     for (i = 0; i < count; ++i) value = (value << 1) | jpeg_get_bit(d);
-    return value;
+    return (int)value;
 }
 
 static int jpeg_huff_decode(QwJpegDecoder *d, const QwJpegHuffman *h)
@@ -209,7 +210,7 @@ static int jpeg_huff_decode(QwJpegDecoder *d, const QwJpegHuffman *h)
 
 static int jpeg_extend(int value, int bits)
 {
-    if (bits == 0) return 0;
+    if (bits <= 0 || bits > 16) return 0;
     if (value < (1 << (bits - 1))) value -= (1 << bits) - 1;
     return value;
 }
@@ -717,7 +718,9 @@ static void jpeg_decode_block_progressive_dc_first(QwJpegDecoder *d,
     int t = jpeg_huff_decode(d, &d->dc[comp->td]);
     int diff = jpeg_extend(t ? jpeg_get_bits(d, t) : 0, t);
     *pred += diff;
-    block[0] = (int16_t)(*pred << al);
+    /* Scale signed coefficients in the unsigned domain. The low 16 bits
+     * are the stored coefficient, even when the predictor is negative. */
+    block[0] = (int16_t)((uint32_t)*pred << al);
 }
 
 static void jpeg_decode_block_progressive_dc_refine(QwJpegDecoder *d,
@@ -753,7 +756,7 @@ static void jpeg_decode_block_progressive_ac_first(QwJpegDecoder *d,
         }
         k += r;
         if (k > se) break;
-        block[jpeg_zigzag[k]] = (int16_t)(jpeg_extend(jpeg_get_bits(d, s), s) << al);
+        block[jpeg_zigzag[k]] = (int16_t)((uint32_t)jpeg_extend(jpeg_get_bits(d, s), s) << al);
         ++k;
     }
 }
