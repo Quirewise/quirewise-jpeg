@@ -50,6 +50,32 @@ static const double jpeg_idct_basis[8][8] = {
       0.38268343236508978, -0.19509032201612828 }
 };
 
+/* libjpeg-turbo's YCbCr->RGB tables use these 16-bit fixed point constants and
+ * a single +0.5 bias before the arithmetic shift.  Matching that conversion
+ * (rather than truncating each double term toward zero) keeps negative
+ * chroma contributions symmetrically rounded and avoids a one-codepoint bias
+ * at saturated colour edges against the frozen Pillow reference. */
+#define JPEG_FIX(x) ((int)((x) * 65536.0 + 0.5))
+
+static int jpeg_ycbcr_r(int y, int cb, int cr)
+{
+    (void)cb;
+    return y + (int)(((int64_t)JPEG_FIX(1.40200) * (cr - 128) + 32768) >> 16);
+}
+
+static int jpeg_ycbcr_g(int y, int cb, int cr)
+{
+    int64_t sum = (int64_t)(-JPEG_FIX(0.34414)) * (cb - 128) +
+                  (int64_t)(-JPEG_FIX(0.71414)) * (cr - 128) + 32768;
+    return y + (int)(sum >> 16);
+}
+
+static int jpeg_ycbcr_b(int y, int cb, int cr)
+{
+    (void)cr;
+    return y + (int)(((int64_t)JPEG_FIX(1.77200) * (cb - 128) + 32768) >> 16);
+}
+
 typedef struct QwJpegHuffman {
     uint8_t bits[17];
     uint8_t values[256];
@@ -80,6 +106,8 @@ typedef struct QwJpegComponent {
     int blend_v;
     int plane_w;
     int plane_h;
+    int limit_h; /* last valid sample row for vertical upsampling; the padded
+                    block rows of the full-size plane are not image samples */
     int16_t *coeff;
     uint8_t *plane;
 } QwJpegComponent;
@@ -661,6 +689,9 @@ static int jpeg_parse_sof(QwJpegDecoder *d, int marker, const uint8_t *segment,
          * the sample plane shrinks with the IDCT output. */
         comp->plane_w = comp->blocks_x * comp->idct_nx;
         comp->plane_h = comp->blocks_y * comp->idct_ny;
+        comp->limit_h = d->scale == 1
+            ? (d->height * comp->v + d->max_v - 1) / d->max_v
+            : comp->plane_h;
         {
             /* Never let upsampling read past a component plane. This is a
              * no-op for every standard sampling ratio, but a stream whose
@@ -922,7 +953,7 @@ static void jpeg_upsample_row(const QwJpegComponent *comp, int max_h, int hs,
     const uint8_t *far;
     int x;
 
-    if (sy >= comp->plane_h) sy = comp->plane_h - 1;
+    if (sy >= comp->limit_h) sy = comp->limit_h - 1;
     row = comp->plane + (size_t)sy * (size_t)comp->plane_w;
 
     if (hs == 1 && vs == 1) {
@@ -933,12 +964,12 @@ static void jpeg_upsample_row(const QwJpegComponent *comp, int max_h, int hs,
         /* Reproduce the full-size 3:1 triangle filter as the symmetric
          * [1/8, 3/4, 1/8] average of its even and odd phases. */
         if (comp->blend_v) {
-            const uint8_t *prev =
-                comp->plane + (size_t)(sy > 0 ? sy - 1 : 0) *
+                const uint8_t *prev =
+                    comp->plane + (size_t)(sy > 0 ? sy - 1 : 0) *
                                   (size_t)comp->plane_w;
             const uint8_t *next =
-                comp->plane + (size_t)(sy + 1 < comp->plane_h ? sy + 1
-                                                              : comp->plane_h - 1) *
+                comp->plane + (size_t)(sy + 1 < comp->limit_h ? sy + 1
+                                                              : comp->limit_h - 1) *
                                   (size_t)comp->plane_w;
             for (x = 0; x < width; ++x)
                 out[x] = (uint8_t)((prev[x] + 6 * (int)row[x] + next[x] + 4) >>
@@ -963,7 +994,7 @@ static void jpeg_upsample_row(const QwJpegComponent *comp, int max_h, int hs,
     if (vs == 2) {
         int sy2 = (y & 1) ? sy + 1 : sy - 1;
         if (sy2 < 0) sy2 = 0;
-        if (sy2 >= comp->plane_h) sy2 = comp->plane_h - 1;
+        if (sy2 >= comp->limit_h) sy2 = comp->limit_h - 1;
         near = row;
         far = comp->plane + (size_t)sy2 * (size_t)comp->plane_w;
         /* curr[x] = 3*near + far, computed on the fly below. */
@@ -1359,11 +1390,11 @@ static int qwjpeg_decode_image_impl(const uint8_t *data, size_t size,
                     dst[2] = rows[2][x];
                 } else {
                     int yy = rows[0][x];
-                    int cb = rows[1][x] - 128;
-                    int cr = rows[2][x] - 128;
-                    int r = yy + (int)(1.402 * cr + 0.5);
-                    int g = yy - (int)(0.344136 * cb + 0.714136 * cr + 0.5);
-                    int b = yy + (int)(1.772 * cb + 0.5);
+                    int cb = rows[1][x];
+                    int cr = rows[2][x];
+                    int r = jpeg_ycbcr_r(yy, cb, cr);
+                    int g = jpeg_ycbcr_g(yy, cb, cr);
+                    int b = jpeg_ycbcr_b(yy, cb, cr);
                     uint8_t *dst = pixels +
                                    ((size_t)y * (size_t)d.out_w + (size_t)x) *
                                        3u;
