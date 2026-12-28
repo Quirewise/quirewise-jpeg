@@ -7,6 +7,24 @@ Keep a Changelog and the project adheres to Semantic Versioning.
 
 ### Added
 
+- Positional-reader streaming / ROI JPEG API (M7, additive ABI 2):
+  `QwJpegStreamOptions`, `QwJpegStreamProbe`, `QwJpegStreamStats`,
+  `qwjpeg_stream_probe`, `qwjpeg_stream_working_bytes`,
+  `qwjpeg_decode_region_stream`, `QwJpegStreamSession`,
+  `qwjpeg_stream_session_create/close/decode/index_bytes` and the zero-read
+  `qwjpeg_stream_session_plan`. Baseline is decoded one MCU/block row at a
+  time; progressive small ROIs keep only target coefficients plus frame-block
+  refinement masks; progressive large windows/overviews accumulate
+  output-sized clamped component samples without a full-frame coefficient or
+  pixel plane. Includes nearest-window and rational full-image sampling,
+  tight straight RGBA8, budgets checked before allocation/write, cancellation
+  through scan/IDCT/sampling loops, detailed read/scan/working statistics,
+  baseline MCU-row checkpoint resume and session-only planning.
+- `jpegstream` positional-reader probe tool, `quirewise_jpeg_stream_test`
+  unit/fault suite and `docs/capabilities.md`.
+- T-JPEG quality fixes: libjpeg-compatible fixed-point YCbCr->RGB conversion
+  with symmetric rounding for negative chroma terms, and clamping full-size
+  vertical chroma upsampling to real component rows instead of block padding.
 - Reduced-scale decode: `qwjpeg_decode_image_scaled` and
   `qwjpeg_decode_rgb8_scaled` take a caller-chosen denominator of 1, 2, 4 or 8
   and render only the samples the reduced image needs (8x8/4x4/2x2/1x1 IDCT per
@@ -24,6 +42,13 @@ Keep a Changelog and the project adheres to Semantic Versioning.
 
 ### Fixed
 
+- Sampling 2 source mapping now uses the rounded scaled content size
+  (`floor((2*scaled+1)*src/(2*dst))` with `dst=round(src*num/den)`), matching
+  the canonical M7 v2 fit references when `src*num/den` is non-integral
+  (previously an off-by-one source row/column could occur at centre ties).
+- JPEG quality on saturated colour edges / bottom edge: reviewer
+  320x200 Q90 4:2:0 counterexample max difference reduced from 6 to 3;
+  baseline/progressive corpus samples measured <= 3 (T-JPEG limit 4).
 - Documentation: the header, README and usage guide no longer describe
   progressive JPEG as unsupported, describe the encoder that is present, and
   show the real `QwStatus` return convention instead of a 1/0 boolean.
