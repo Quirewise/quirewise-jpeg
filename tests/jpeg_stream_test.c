@@ -285,6 +285,8 @@ static void test_baseline_full_crop_gray(void)
         CHECK(alpha_ok && maxd == 0, "rational sampling pixels and transparency");
     }
 
+    qwf_free(jpg);
+    jpg = NULL;
     /* Grayscale baseline with restart markers. */
     CHECK(encode_case(QWF_GRAY, 65, 47, 1, 1, 3, 0, &jpg, &gsize) == 0,
           "gray fixture encode");
@@ -482,6 +484,10 @@ static void test_progressive_paths(void)
     compare_rational(&st, accum, 48, 32, rgb, 193, 129, 48u, 32u, 1u, 4u,
                      0, 0, 1, "progressive accumulator vs reference formula");
 
+    qwf_free(jpg);
+    jpg = NULL;
+    free(rgb);
+    rgb = NULL;
     /* 4:4:4 progressive and 4:2:0 progressive exercise different slot counts. */
     {
         int k;
@@ -586,6 +592,8 @@ static void test_session_zero_read_and_resume(void)
 
     qwjpeg_stream_session_close(sess);
     sess = NULL;
+    qwf_free(jpg);
+    jpg = NULL;
     /* Progressive source: plan is zero-read too, and decode still succeeds. */
     CHECK(encode_case(QWF_YCBCR, 65, 49, 2, 2, 0, 1, &jpg, &size) == 0,
           "progressive session encode");
@@ -636,7 +644,7 @@ static void test_budgets_cancel_and_faults(void)
     uint8_t *jpg = NULL, *copy = NULL, *rgb = NULL;
     uint32_t rw = 0, rh = 0;
     size_t size = 0, total_blocks;
-    uint8_t out[97 * 73 * 4], sentinel[97 * 73 * 4];
+    uint8_t out[97 * 73 * 4];
     MemReader mem;
     QwJpegStreamOptions opt;
     QwJpegStreamStats st;
