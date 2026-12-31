@@ -792,6 +792,96 @@ static void test_budgets_cancel_and_faults(void)
     (void)mem_cancel;
 }
 
+/* M7 LIMITED JPEG package limits: 12-bit precision, arithmetic coding and
+ * lossless coding are valid-but-not-native stream sources.  The stream probe
+ * must return OK with supported==0 and a stable fallback code (precision vs
+ * coding), the region decoder must return UNSUPPORTED + fallback without
+ * touching the caller output, and the whole-buffer decoder must reject the
+ * same bytes without publishing pixels.  Fixtures are the normal baseline
+ * stream with only the SOF marker / precision byte patched (valid framing, no
+ * entropy decode is attempted for these modes). */
+static void test_unsupported_coding_diagnostics(void)
+{
+    static const struct {
+        const char *name;
+        uint8_t marker;
+        uint8_t precision;
+        uint32_t fallback;
+    } cases[] = {
+        {"12-bit SOF0", 0xc0u, 12u,
+         QW_JPEG_STREAM_FALLBACK_UNSUPPORTED_PRECISION},
+        {"arithmetic SOF9", 0xc9u, 8u,
+         QW_JPEG_STREAM_FALLBACK_UNSUPPORTED_CODING},
+        {"lossless SOF3", 0xc3u, 8u,
+         QW_JPEG_STREAM_FALLBACK_UNSUPPORTED_CODING},
+    };
+    uint8_t *base = NULL;
+    size_t base_size = 0u, i;
+
+    CHECK(encode_case(QWF_YCBCR, 16, 12, 1, 1, 0, 0, &base, &base_size) == 0,
+          "unsupported-mode base fixture encode");
+    if (base == NULL) return;
+    for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint8_t *jpg = (uint8_t *)malloc(base_size);
+        size_t sof;
+        MemReader mem;
+        QwJpegStreamOptions opt;
+        QwJpegStreamProbe pr;
+        QwJpegStreamStats st;
+        uint8_t out[16u * 12u * 4u];
+        uint8_t *rgb = NULL;
+        uint32_t rw = 0u, rh = 0u;
+        QwStatus s;
+        size_t k;
+        int untouched = 1;
+
+        CHECK(jpg != NULL, "unsupported-mode copy allocated");
+        if (jpg == NULL) continue;
+        memcpy(jpg, base, base_size);
+        sof = find_marker(jpg, base_size, 0xc0u);
+        CHECK(sof != (size_t)-1 && sof + 3u < base_size,
+              "baseline SOF0 located");
+        if (sof == (size_t)-1 || sof + 3u >= base_size) {
+            free(jpg);
+            continue;
+        }
+        jpg[sof - 1u] = cases[i].marker;      /* marker byte after 0xFF */
+        jpg[sof + 2u] = cases[i].precision;   /* SOF precision */
+
+        reader_init(&mem, jpg, base_size);
+        options_init(&opt, &mem, 16u, 12u);
+        memset(&pr, 0, sizeof(pr));
+        s = qwjpeg_stream_probe(&opt, &pr);
+        CHECK(s == QW_STATUS_OK && pr.supported == 0u &&
+                  pr.fallback == cases[i].fallback && pr.width == 16u &&
+                  pr.height == 12u,
+              cases[i].name);
+
+        memset(out, 0xa5, sizeof(out));
+        reader_init(&mem, jpg, base_size);
+        options_init(&opt, &mem, 16u, 12u);
+        memset(&st, 0, sizeof(st));
+        s = qwjpeg_decode_region_stream(&opt, out, sizeof(out), &st);
+        CHECK(s == QW_STATUS_ERR_UNSUPPORTED &&
+                  st.fallback == cases[i].fallback,
+              "unsupported mode region decode returns UNSUPPORTED + fallback");
+        for (k = 0u; k < sizeof(out); ++k) {
+            if (out[k] != 0xa5u) {
+                untouched = 0;
+                break;
+            }
+        }
+        CHECK(untouched, "unsupported mode leaves caller output untouched");
+
+        s = qwjpeg_decode_rgb8(jpg, base_size, &rgb, &rw, &rh);
+        CHECK(s != QW_STATUS_OK && rgb == NULL,
+              "whole-buffer decode rejects unsupported mode");
+        qwjpeg_free(rgb);
+        free(jpg);
+    }
+    qwf_free(base);
+}
+
 int main(void)
 {
     test_baseline_full_crop_gray();
@@ -799,6 +889,7 @@ int main(void)
     test_progressive_paths();
     test_session_zero_read_and_resume();
     test_budgets_cancel_and_faults();
+    test_unsupported_coding_diagnostics();
     if (failures != 0) {
         fprintf(stderr, "%d stream test failure(s)\n", failures);
         return 1;
